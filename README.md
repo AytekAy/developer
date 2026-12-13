@@ -31,6 +31,8 @@ The project is designed for FortiSwitch, Dell Networking, Ruckus, and other IP/S
 - Local Windows/Linux ARP table collection
 - ARP IP, MAC, interface, hostname, and record type inventory
 - Switch port mapping with MAC, IP, hostname, VLAN, and switch interface
+- Bridge MIB/FDB discovery for mapping learned MAC addresses to switch ports
+- MAC-to-ARP IP resolution for port mapping enrichment
 - Demo port-map evidence for testing switch-port workflows
 
 ### Operations and export
@@ -95,7 +97,7 @@ Recommended device configuration:
 - IF-MIB enabled
 - IP Net-To-Media/ARP MIB enabled where available
 - LLDP or CDP enabled for neighbor discovery
-- Bridge MIB/FDB enabled for vendor-specific switch port mapping
+- Bridge MIB/FDB enabled for learned MAC-to-port discovery
 
 ## Network Scanning
 
@@ -180,10 +182,18 @@ SNMP community strings and API access are not production-encrypted in the curren
 
 ## Roadmap
 
+### Available now
+
+- SNMP v2c system and IF-MIB polling
+- Bridge MIB/FDB MAC-to-port discovery
+- MAC-to-ARP IP and hostname resolution
+- In-process polling scheduler and discovery job history
+- Optional demo inventory loader
+
 ### Next
 
 - SNMPv3 authentication and privacy
-- Bridge MIB/FDB vendor mapping for exact switch port identification
+- Vendor-specific FDB and VLAN semantics validation
 - LLDP/CDP remote chassis, port, and system-name resolution
 - Scheduled and concurrent discovery workers
 - Per-interface traffic rate calculation from counter deltas
@@ -209,7 +219,7 @@ SNMP community strings and API access are not production-encrypted in the curren
 
 ## Project Status
 
-NetScope is an MVP suitable for evaluation, demos, and controlled internal development. Real network discovery requires a reachable SNMP v2c environment and OS-level network tools appropriate to the host platform.
+NetScope is an MVP suitable for evaluation, demos, and controlled internal development. Real network discovery requires a reachable SNMP v2c environment, OS-level network tools, and vendor support for the MIB objects being polled. Bridge MIB port mapping is available as an initial implementation and should be validated against each switch vendor and VLAN design before production use.
 
 ## Contributing
 
