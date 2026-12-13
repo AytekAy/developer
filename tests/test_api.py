@@ -37,32 +37,42 @@ def test_device_crud():
 def test_demo_inventory_and_summary():
     response = client.post("/api/demo")
     assert response.status_code == 201
-    assert response.json()["loaded"] == 3
+    assert response.json()["loaded"] == 4
 
     response = client.get("/api/summary")
     assert response.status_code == 200
     summary = response.json()
-    assert summary["devices"] == 3
+    assert summary["devices"] == 4
     assert summary["interfaces"] == 12
     assert summary["links"] == 2
 
 
-def test_demo_and_real_mode_switch():
-    response = client.post("/api/mode", json={"mode": "real"})
-    assert response.status_code == 200
-    assert response.json()["mode"] == "real"
-
-    response = client.get("/api/summary")
-    assert response.json()["devices"] == 0
-
+def test_switch_events_and_discover_all():
     response = client.post("/api/devices/discover-all")
     assert response.status_code == 202
-    assert response.json()["status"] == "queued"
-    assert response.json()["count"] == 0
+    assert response.json()["status"] in ("completed", "blocked")
 
-    response = client.post("/api/mode", json={"mode": "demo"})
+    events = client.get("/api/events")
+    assert events.status_code == 200
+
+    export = client.get("/api/export/events.csv")
+    assert export.status_code == 200
+    assert "IP Address" in export.text
+
+
+def test_scheduler_configuration_and_run_now():
+    response = client.post("/api/scheduler", json={"enabled": True, "interval_minutes": 5})
     assert response.status_code == 200
-    assert client.get("/api/summary").json()["devices"] == 3
+    assert response.json()["enabled"] is True
+    assert response.json()["interval_minutes"] == 5
+
+    status = client.get("/api/scheduler")
+    assert status.status_code == 200
+    assert status.json()["enabled"] is True
+
+    run = client.post("/api/scheduler/run-now")
+    assert run.status_code == 202
+    assert run.json()["status"] in ("completed", "blocked")
 
 
 def test_arp_port_mapping_and_csv_exports():
@@ -90,9 +100,10 @@ def test_arp_port_mapping_and_csv_exports():
 
 
 def test_topology_and_dashboard_assets():
+    client.post("/api/demo")
     response = client.get("/api/topology")
     assert response.status_code == 200
-    assert len(response.json()["devices"]) == 3
+    assert len(response.json()["devices"]) == 4
 
     response = client.get("/")
     assert response.status_code == 200

@@ -25,8 +25,8 @@ function toast(message) {
 }
 
 async function loadDiscovery() {
-  const [arp, mappings, hosts] = await Promise.all([
-    api('/api/arp'), api('/api/port-mappings'), api('/api/hosts'),
+  const [arp, mappings, hosts, events] = await Promise.all([
+    api('/api/arp'), api('/api/port-mappings'), api('/api/hosts'), api('/api/events'),
   ]);
   document.querySelector('#arp-rows').innerHTML = arp.map(row => `
     <tr><td>${escapeHtml(row.ip_address)}</td><td><code>${escapeHtml(row.mac_address)}</code></td><td>${escapeHtml(row.interface_name || '-')}</td><td>${escapeHtml(row.hostname || '-')}</td><td>${escapeHtml(row.arp_type)}</td></tr>
@@ -38,6 +38,25 @@ async function loadDiscovery() {
   document.querySelector('#host-rows').innerHTML = hosts.map(row => `
     <tr><td><strong>${escapeHtml(row.ip_address)}</strong></td><td>${escapeHtml(row.hostname || '-')}</td><td><code>${escapeHtml(row.mac_address || '-')}</code></td><td>${escapeHtml(row.scan_source || '-')}</td><td>${escapeHtml(row.open_ports.map(port => `${port.port}/${port.service || port.protocol}`).join(', ') || '-')}</td></tr>
   `).join('') || '<tr><td colspan="5" class="empty">No scanned hosts</td></tr>';
+  document.querySelector('#event-rows').innerHTML = events.map(row => `
+    <tr><td>${escapeHtml(row.created_at)}</td><td><span class="event-${escapeHtml(row.severity)}">${escapeHtml(row.event_type)}</span></td><td>${escapeHtml(row.switch_name || '-')} / ${escapeHtml(row.port_name || '-')}</td><td>${escapeHtml(row.ip_address || '-')}</td><td><code>${escapeHtml(row.mac_address || '-')}</code></td><td>${escapeHtml(row.hostname || '-')}</td><td>${escapeHtml(row.message)}</td></tr>
+  `).join('') || '<tr><td colspan="7" class="empty">No switch events</td></tr>';
+}
+
+async function loadScheduler() {
+  try {
+    const [settings, jobs] = await Promise.all([
+      api('/api/scheduler'), api('/api/discovery/jobs'),
+    ]);
+    document.querySelector('#scheduler-enabled').checked = settings.enabled;
+    document.querySelector('#scheduler-interval').value = settings.interval_minutes;
+    document.querySelector('#scheduler-status').textContent = settings.enabled
+      ? `Every ${settings.interval_minutes} min${settings.last_run ? ` · last ${settings.last_run}` : ''}`
+      : 'Disabled';
+    document.querySelector('#discovery-job-rows').innerHTML = jobs.map(job => `
+      <tr><td>${escapeHtml(job.device_name || '-')}</td><td><span class="status ${escapeHtml(job.status)}">${escapeHtml(job.status)}</span></td><td>${escapeHtml(job.message || '-')}</td><td>${escapeHtml(job.finished_at || '-')}</td></tr>
+    `).join('') || '<tr><td colspan="4" class="empty">No discovery jobs</td></tr>';
+  } catch (error) { toast(error.message); }
 }
 
 async function load() {
@@ -68,7 +87,7 @@ async function load() {
     selector.innerHTML = devices.map(device => `<option value="${device.id}">${escapeHtml(device.sys_name || device.name)}</option>`).join('');
     if (selected && devices.some(device => String(device.id) === selected)) selector.value = selected;
     drawTopology(topology);
-    await loadDiscovery();
+    await Promise.all([loadDiscovery(), loadScheduler()]);
     if (devices.length) await drawTraffic(Number(selector.value));
   } catch (error) {
     toast(error.message);
@@ -171,26 +190,6 @@ document.querySelector('#device-form').addEventListener('submit', async event =>
   } catch (error) { toast(error.message); }
 });
 
-const modeToggle = document.querySelector('#mode-toggle');
-
-async function syncMode() {
-  try {
-    const result = await api('/api/mode');
-    modeToggle.checked = result.mode === 'real';
-    document.querySelector('#demo-label').classList.toggle('active', result.mode === 'demo');
-    document.querySelector('#real-label').classList.toggle('active', result.mode === 'real');
-  } catch (error) { toast(error.message); }
-}
-
-modeToggle.addEventListener('change', async event => {
-  const mode = event.target.checked ? 'real' : 'demo';
-  try {
-    await api('/api/mode', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ mode }) });
-    toast(mode === 'real' ? 'Real mode enabled' : 'Demo mode enabled');
-    await Promise.all([load(), syncMode()]);
-  } catch (error) { toast(error.message); }
-});
-
 document.querySelector('#scan-form').addEventListener('submit', async event => {
   event.preventDefault();
   const data = Object.fromEntries(new FormData(event.currentTarget));
@@ -211,6 +210,33 @@ document.querySelector('#collect-arp').addEventListener('click', async () => {
     const result = await api('/api/arp/collect', { method: 'POST' });
     toast(`Collected ${result.count} ARP entries`);
     await loadDiscovery();
+  } catch (error) { toast(error.message); }
+});
+
+document.querySelector('#scheduler-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const enabled = document.querySelector('#scheduler-enabled').checked;
+  const interval_minutes = Number(document.querySelector('#scheduler-interval').value);
+  try {
+    await api('/api/scheduler', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ enabled, interval_minutes }) });
+    toast('Scheduler settings saved');
+    await loadScheduler();
+  } catch (error) { toast(error.message); }
+});
+
+document.querySelector('#scheduler-run-now').addEventListener('click', async () => {
+  try {
+    const result = await api('/api/scheduler/run-now', { method: 'POST' });
+    toast(result.count ? `Polled ${result.count} real devices` : result.reason || 'No devices polled');
+    await loadScheduler();
+  } catch (error) { toast(error.message); }
+});
+
+document.querySelector('#load-demo').addEventListener('click', async () => {
+  try {
+    const result = await api('/api/demo', { method: 'POST' });
+    toast(`Demo loaded: ${result.loaded} devices, ${result.interfaces} interfaces`);
+    await load();
   } catch (error) { toast(error.message); }
 });
 
@@ -239,5 +265,4 @@ rows.addEventListener('click', async event => {
   } catch (error) { toast(error.message); }
 });
 
-syncMode();
 load();

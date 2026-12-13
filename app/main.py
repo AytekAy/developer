@@ -6,6 +6,8 @@ import ipaddress
 import csv
 import io
 import platform
+import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -21,6 +23,11 @@ app = FastAPI(title="NetScope", version="0.1.0")
 static_dir = Path(__file__).parent / "static"
 static_dir.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+
+class SchedulerUpdate(BaseModel):
+    enabled: bool = False
+    interval_minutes: int = Field(default=15, ge=1, le=1440)
 
 
 class NetworkScanRequest(BaseModel):
@@ -144,6 +151,31 @@ def init_db():
             UNIQUE(host_id, port, protocol),
             FOREIGN KEY(host_id) REFERENCES network_hosts(id) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS network_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_type TEXT NOT NULL,
+            severity TEXT NOT NULL DEFAULT 'info',
+            source TEXT NOT NULL DEFAULT 'manual',
+            device_id INTEGER,
+            device_name TEXT,
+            switch_name TEXT,
+            port_name TEXT,
+            ip_address TEXT,
+            mac_address TEXT,
+            hostname TEXT,
+            message TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(device_id) REFERENCES devices(id) ON DELETE SET NULL
+        );
+        CREATE TABLE IF NOT EXISTS discovery_jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id INTEGER,
+            status TEXT NOT NULL DEFAULT 'queued',
+            message TEXT,
+            started_at TEXT,
+            finished_at TEXT,
+            FOREIGN KEY(device_id) REFERENCES devices(id) ON DELETE SET NULL
+        );
         CREATE TABLE IF NOT EXISTS scan_jobs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             kind TEXT NOT NULL,
@@ -159,47 +191,103 @@ def init_db():
         device_columns = {row[1] for row in db.execute("PRAGMA table_info(devices)").fetchall()}
         if "source" not in device_columns:
             db.execute("ALTER TABLE devices ADD COLUMN source TEXT NOT NULL DEFAULT 'real'")
-        db.execute("UPDATE devices SET source = 'demo' WHERE sys_descr = 'Demo network device'")
 
 
 init_db()
 
 
-def get_mode():
+def get_scheduler_setting(key: str, default: str) -> str:
     with get_db() as db:
-        row = db.execute("SELECT value FROM settings WHERE key = 'mode'").fetchone()
-    return row["value"] if row else "demo"
+        row = db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else default
 
 
-def set_mode(mode: str):
+def poll_real_devices():
     with get_db() as db:
-        db.execute("INSERT INTO settings (key, value) VALUES ('mode', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (mode,))
+        devices = db.execute("SELECT * FROM devices").fetchall()
+
+    results = []
+    for device in devices:
+        with get_db() as db:
+            job = db.execute("""
+                INSERT INTO discovery_jobs (device_id, status, started_at)
+                VALUES (?, 'running', CURRENT_TIMESTAMP)
+            """, (device["id"],))
+            job_id = job.lastrowid
+            db.commit()
+
+        status = "offline"
+        message = "SNMP discovery failed"
+        sys_name = None
+        sys_descr = None
+        try:
+            result = subprocess.run([
+                "snmpget", "-v2c", "-c", device["community"], "-Oqv", device["host"],
+                "1.3.6.1.2.1.1.5.0", "1.3.6.1.2.1.1.1.0",
+            ], capture_output=True, text=True, timeout=10, check=False)
+            if result.returncode == 0:
+                lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+                sys_name = lines[0] if lines else device["sys_name"]
+                sys_descr = lines[1] if len(lines) > 1 else device["sys_descr"]
+                status = "online"
+                message = "SNMP discovery completed"
+            else:
+                message = result.stderr.strip() or "Device is unreachable"
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            message = "Net-SNMP tools unavailable or discovery timed out"
+
+        with get_db() as db:
+            db.execute("""
+                UPDATE devices SET sys_name = COALESCE(?, sys_name), sys_descr = COALESCE(?, sys_descr),
+                    status = ?, last_seen = CASE WHEN ? = 'online' THEN CURRENT_TIMESTAMP ELSE last_seen END
+                WHERE id = ?
+            """, (sys_name, sys_descr, status, status, device["id"]))
+            db.execute("""
+                UPDATE discovery_jobs SET status = ?, message = ?, finished_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+            """, (status, message, job_id))
+            db.commit()
+        results.append({"device_id": device["id"], "status": status, "message": message})
+
+    with get_db() as db:
+        db.execute("INSERT INTO settings (key, value) VALUES ('polling_last_run', CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
         db.commit()
+    return {"status": "completed", "count": len(results), "results": results}
 
 
-DEMO_SEED_PATH = Path(__file__).with_name("demo.sql")
+_scheduler_stop = threading.Event()
+_scheduler_thread = None
 
 
-def load_demo_seed():
-    if not DEMO_SEED_PATH.exists():
+def scheduler_loop():
+    while not _scheduler_stop.wait(10):
+        enabled = get_scheduler_setting("polling_enabled", "false") == "true"
+        if not enabled:
+            continue
+        try:
+            interval = max(1, int(get_scheduler_setting("polling_interval_minutes", "15")))
+        except ValueError:
+            interval = 15
+        last_run = get_scheduler_setting("polling_last_run", "")
+        run_due = not last_run
+        if last_run:
+            with get_db() as db:
+                row = db.execute("SELECT (strftime('%s','now') - strftime('%s', ?)) AS age", (last_run,)).fetchone()
+            run_due = bool(row and row["age"] >= interval * 60)
+        if run_due:
+            poll_real_devices()
+
+
+def start_scheduler():
+    global _scheduler_thread
+    if _scheduler_thread and _scheduler_thread.is_alive():
         return
-    with get_db() as db:
-        db.executescript(DEMO_SEED_PATH.read_text(encoding="utf-8"))
-        db.commit()
+    _scheduler_stop.clear()
+    _scheduler_thread = threading.Thread(target=scheduler_loop, name="netscope-scheduler", daemon=True)
+    _scheduler_thread.start()
 
 
-def seed_demo_if_empty():
-    set_mode(get_mode())
-    if get_mode() != "demo":
-        return
-    with get_db() as db:
-        count = db.execute("SELECT COUNT(*) AS count FROM devices WHERE source = 'demo'").fetchone()["count"]
-        if count:
-            return
-    load_demo_seed()
-
-
-seed_demo_if_empty()
+start_scheduler()
 
 
 @app.get("/")
@@ -209,25 +297,53 @@ def dashboard():
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "database": str(DB_PATH), "mode": get_mode()}
+    return {"status": "ok", "database": str(DB_PATH)}
 
 
-@app.get("/api/mode")
-def mode_status():
-    return {"mode": get_mode()}
+@app.get("/api/scheduler")
+def scheduler_status():
+    enabled = get_scheduler_setting("polling_enabled", "false") == "true"
+    interval = int(get_scheduler_setting("polling_interval_minutes", "15") or "15")
+    last_run = get_scheduler_setting("polling_last_run", "") or None
+    return {"enabled": enabled, "interval_minutes": interval, "last_run": last_run}
 
 
-class ModeUpdate(BaseModel):
-    mode: str = Field(pattern="^(demo|real)$")
+@app.post("/api/scheduler")
+def update_scheduler(payload: SchedulerUpdate):
+    with get_db() as db:
+        db.execute("INSERT INTO settings (key, value) VALUES ('polling_enabled', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", ("true" if payload.enabled else "false",))
+        db.execute("INSERT INTO settings (key, value) VALUES ('polling_interval_minutes', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(payload.interval_minutes),))
+        db.commit()
+    return scheduler_status()
+
+
+@app.post("/api/scheduler/run-now", status_code=202)
+def scheduler_run_now():
+    return poll_real_devices()
+
+
+@app.get("/api/discovery/jobs")
+def discovery_jobs():
+    with get_db() as db:
+        rows = db.execute("""
+            SELECT j.*, d.name AS device_name, d.host AS device_host
+            FROM discovery_jobs j
+            LEFT JOIN devices d ON d.id = j.device_id
+            ORDER BY j.id DESC LIMIT 100
+        """).fetchall()
+    return [dict(row) for row in rows]
+
+
+DEMO_SEED_PATH = Path(__file__).with_name("demo.sql")
 
 
 def clear_demo_inventory():
     with get_db() as db:
+        db.execute("DELETE FROM network_events WHERE source = 'demo'")
         db.execute("DELETE FROM port_mappings WHERE device_id IN (SELECT id FROM devices WHERE source = 'demo')")
         db.execute("DELETE FROM arp_entries WHERE source_device_id IN (SELECT id FROM devices WHERE source = 'demo')")
         db.execute("DELETE FROM open_ports WHERE host_id IN (SELECT id FROM network_hosts WHERE scan_source = 'demo')")
         db.execute("DELETE FROM network_hosts WHERE scan_source = 'demo'")
-        db.execute("DELETE FROM arp_entries WHERE ip_address LIKE '18.20.%'")
         demo_ids = [row["id"] for row in db.execute("SELECT id FROM devices WHERE source = 'demo'").fetchall()]
         for device_id in demo_ids:
             interface_ids = [row["id"] for row in db.execute("SELECT id FROM interfaces WHERE device_id = ?", (device_id,)).fetchall()]
@@ -239,15 +355,17 @@ def clear_demo_inventory():
         db.commit()
 
 
-@app.post("/api/mode")
-def update_mode(payload: ModeUpdate):
-    set_mode(payload.mode)
-    if payload.mode == "real":
-        clear_demo_inventory()
-    else:
-        clear_demo_inventory()
-        seed_demo_if_empty()
-    return {"mode": payload.mode}
+@app.post("/api/demo", status_code=201)
+def load_demo():
+    clear_demo_inventory()
+    if not DEMO_SEED_PATH.exists():
+        raise HTTPException(status_code=404, detail="Demo seed not found")
+    with get_db() as db:
+        db.executescript(DEMO_SEED_PATH.read_text(encoding="utf-8"))
+        db.commit()
+        devices = db.execute("SELECT COUNT(*) AS count FROM devices WHERE source = 'demo'").fetchone()["count"]
+        interfaces = db.execute("SELECT COUNT(*) AS count FROM interfaces WHERE device_id IN (SELECT id FROM devices WHERE source = 'demo')").fetchone()["count"]
+    return {"loaded": devices, "interfaces": interfaces}
 
 
 @app.get("/api/devices")
@@ -261,7 +379,7 @@ def list_devices():
 def create_device(payload: DeviceCreate):
     with get_db() as db:
         cursor = db.execute(
-            "INSERT INTO devices (name, host, community, vendor, source) VALUES (?, ?, ?, ?, 'real')",
+            "INSERT INTO devices (name, host, community, vendor) VALUES (?, ?, ?, ?)",
             (payload.name, payload.host, payload.community, payload.vendor),
         )
         db.commit()
@@ -648,6 +766,25 @@ def export_port_mappings_csv():
     return StreamingResponse(io.StringIO(output.getvalue()), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=netscope-port-map.csv"})
 
 
+@app.get("/api/events")
+def list_network_events(limit: int = 200):
+    with get_db() as db:
+        rows = db.execute("SELECT * FROM network_events ORDER BY id DESC LIMIT ?", (min(limit, 500),)).fetchall()
+    return [dict(row) for row in reversed(rows)]
+
+
+@app.get("/api/export/events.csv")
+def export_events_csv():
+    with get_db() as db:
+        rows = db.execute("SELECT * FROM network_events ORDER BY created_at DESC").fetchall()
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Time", "Type", "Severity", "Source", "Switch", "Port", "IP Address", "MAC Address", "Hostname", "Message"])
+    for row in rows:
+        writer.writerow([row["created_at"], row["event_type"], row["severity"], row["source"], row["switch_name"] or "", row["port_name"] or "", row["ip_address"] or "", row["mac_address"] or "", row["hostname"] or "", row["message"]])
+    return StreamingResponse(io.StringIO(output.getvalue()), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=netscope-events.csv"})
+
+
 @app.get("/api/scan/jobs")
 def list_scan_jobs():
     with get_db() as db:
@@ -672,22 +809,8 @@ def list_metrics(device_id: int, limit: int = 100):
 
 @app.post("/api/devices/discover-all", status_code=202)
 def discover_all_devices():
-    if get_mode() != "real":
-        return {"status": "blocked", "count": 0, "reason": "Real mode is disabled"}
-    with get_db() as db:
-        devices = db.execute("SELECT id FROM devices WHERE source = 'real'").fetchall()
-    queued = [device["id"] for device in devices]
-    return {"status": "queued", "device_ids": queued, "count": len(queued)}
+    return poll_real_devices()
 
 
-@app.post("/api/demo", status_code=201)
-def load_demo():
-    set_mode("demo")
-    clear_demo_inventory()
-    load_demo_seed()
-    with get_db() as db:
-        devices = db.execute("SELECT COUNT(*) AS count FROM devices WHERE source = 'demo'").fetchone()["count"]
-        interfaces = db.execute("SELECT COUNT(*) AS count FROM interfaces WHERE device_id IN (SELECT id FROM devices WHERE source = 'demo')").fetchone()["count"]
-    return {"loaded": devices, "interfaces": interfaces}
 
 

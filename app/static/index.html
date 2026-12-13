@@ -27,11 +27,7 @@
         <h1>Infrastructure overview</h1>
       </div>
       <div class="header-actions">
-        <div class="mode-switch" role="group" aria-label="Operating mode">
-          <span id="demo-label">DEMO</span>
-          <label class="switch"><input type="checkbox" id="mode-toggle" aria-label="Switch to real mode"><span class="slider"></span></label>
-          <span id="real-label">REAL</span>
-        </div>
+        <button class="button secondary" id="load-demo">Load demo</button>
         <button class="button secondary" id="discover-all">Discover all</button>
         <button class="button primary" id="open-dialog"><span aria-hidden="true">+</span> Add real device</button>
       </div>
@@ -59,6 +55,17 @@
         <div class="chart-legend"><span><i class="in"></i>Inbound</span><span><i class="out"></i>Outbound</span></div>
       </article>
 
+      <article class="panel scheduler-panel" id="scheduler">
+        <header class="panel-header"><div><p class="panel-kicker">Automation</p><h2>Scheduled discovery</h2></div><span id="scheduler-status">Disabled</span></header>
+        <form id="scheduler-form" class="scheduler-form">
+          <label class="toggle-row"><input type="checkbox" id="scheduler-enabled"> Enable polling</label>
+          <label>Interval (minutes)<input type="number" id="scheduler-interval" min="1" max="1440" value="15"></label>
+          <button type="submit" class="button primary">Save schedule</button>
+          <button type="button" class="button secondary" id="scheduler-run-now">Run now</button>
+        </form>
+        <div class="table-wrap"><table><thead><tr><th>Device</th><th>Status</th><th>Message</th><th>Finished</th></tr></thead><tbody id="discovery-job-rows"><tr><td colspan="4" class="empty">No discovery jobs</td></tr></tbody></table></div>
+      </article>
+
       <article class="panel discovery-panel" id="discovery">
         <header class="panel-header"><div><p class="panel-kicker">Range discovery</p><h2>Network and port scan</h2></div><span id="scan-status">Ready</span></header>
         <form id="scan-form" class="scan-form">
@@ -76,6 +83,11 @@
       <article class="panel mapping-panel">
         <header class="panel-header"><div><p class="panel-kicker">Switch port mapper</p><h2>MAC / IP by switch port</h2></div><a class="export-link" href="/api/export/port-mappings.csv">Export CSV</a></header>
         <div class="table-wrap"><table><thead><tr><th>Switch</th><th>Port</th><th>MAC address</th><th>IP address</th><th>Hostname</th><th>VLAN</th></tr></thead><tbody id="mapping-rows"><tr><td colspan="6" class="empty">No port mappings</td></tr></tbody></table></div>
+      </article>
+
+      <article class="panel events-panel">
+        <header class="panel-header"><div><p class="panel-kicker">Cable monitoring</p><h2>Switch port events</h2></div><div class="export-actions"><a class="export-link" href="/api/export/events.csv">Export CSV</a></div></header>
+        <div class="table-wrap"><table><thead><tr><th>Time</th><th>Type</th><th>Switch / Port</th><th>IP address</th><th>MAC address</th><th>Hostname</th><th>Message</th></tr></thead><tbody id="event-rows"><tr><td colspan="7" class="empty">No switch events</td></tr></tbody></table></div>
       </article>
 
       <article class="panel hosts-panel">
