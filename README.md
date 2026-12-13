@@ -5,6 +5,10 @@
 
 NetScope is a lightweight, open-source network inventory, discovery, and topology application for multi-vendor environments. It starts in real-only mode and provides an optional demo loader for evaluation and screenshots.
 
+<p align="center">
+  <img src="docs/images/netscope-dashboard.png" alt="NetScope network operations dashboard" width="100%">
+</p>
+
 ## Overview
 
 NetScope combines inventory management, SNMP polling, IF-MIB interface data, ARP inventory, network range discovery, TCP port discovery, and switch port mapping in a single Docker-ready application.
