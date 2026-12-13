@@ -143,7 +143,19 @@ The current implementation performs host reachability checks and TCP connection 
 - `GET /api/export/arp.csv` - export ARP inventory
 - `GET /api/export/port-mappings.csv` - export switch port mappings
 - `GET /api/export/hosts.csv` - export discovered hosts
-- `POST /api/demo` - reset demonstration inventory
+- `POST /api/demo` - reset demonstration inventory from `app/demo.sql`
+
+## Demo SQL Seed
+
+The demo environment is stored as an editable SQL seed at [app/demo.sql](app/demo.sql). It is loaded on the first demo startup and by `POST /api/demo`.
+
+This repository keeps runtime data such as `data/network.db` private. The file contains device, interface, topology, ARP, switch port mapping, host, and open-port demo records.
+
+To reload demo data locally:
+
+```powershell
+Invoke-RestMethod -Uri 'http://127.0.0.1:8000/api/demo' -Method Post
+```
 
 ## Configuration
 

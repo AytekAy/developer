@@ -177,6 +177,17 @@ def set_mode(mode: str):
         db.commit()
 
 
+DEMO_SEED_PATH = Path(__file__).with_name("demo.sql")
+
+
+def load_demo_seed():
+    if not DEMO_SEED_PATH.exists():
+        return
+    with get_db() as db:
+        db.executescript(DEMO_SEED_PATH.read_text(encoding="utf-8"))
+        db.commit()
+
+
 def seed_demo_if_empty():
     set_mode(get_mode())
     if get_mode() != "demo":
@@ -185,41 +196,7 @@ def seed_demo_if_empty():
         count = db.execute("SELECT COUNT(*) AS count FROM devices WHERE source = 'demo'").fetchone()["count"]
         if count:
             return
-
-        seed = [
-            ("Core-01", "10.20.0.1", "public", "FortiSwitch", "online"),
-            ("Access-Dell-04", "10.20.0.24", "public", "Dell", "online"),
-            ("Ruckus-WLAN-02", "10.20.0.42", "public", "Ruckus", "offline"),
-        ]
-        for name, host, community, vendor, status in seed:
-            cursor = db.execute("""
-                INSERT INTO devices (name, host, community, vendor, sys_name, sys_descr, status, last_seen, source)
-                VALUES (?, ?, ?, ?, ?, 'Demo network device', ?, CURRENT_TIMESTAMP, 'demo')
-            """, (name, host, community, vendor, name, status))
-            device_id = cursor.lastrowid
-            for index in range(1, 5):
-                cursor = db.execute("""
-                    INSERT INTO interfaces
-                        (device_id, if_index, name, descr, speed, admin_status, oper_status, in_octets, out_octets)
-                    VALUES (?, ?, ?, ?, ?, '1', '1', ?, ?)
-                """, (device_id, str(index), f"Port {index}", f"GE interface {index}", 1000000000,
-                      125000000 + index * 700000, 98000000 + index * 420000))
-                interface_id = cursor.lastrowid
-                db.execute("INSERT INTO metrics (interface_id, in_octets, out_octets) VALUES (?, ?, ?)",
-                           (interface_id, 125000000 + index * 700000, 98000000 + index * 420000))
-
-        ids = [row["id"] for row in db.execute("SELECT id FROM devices ORDER BY id")]
-        if len(ids) >= 2:
-            db.execute("""
-                INSERT INTO links (source_device_id, source_port, target_device_id, target_port, protocol)
-                VALUES (?, 'Port 24', ?, 'Port 2', 'LLDP')
-            """, (ids[0], ids[1]))
-        if len(ids) >= 3:
-            db.execute("""
-                INSERT INTO links (source_device_id, source_port, target_device_id, target_port, protocol)
-                VALUES (?, 'Port 12', ?, 'Port 1', 'LLDP')
-            """, (ids[1], ids[2]))
-        db.commit()
+    load_demo_seed()
 
 
 seed_demo_if_empty()
@@ -246,6 +223,11 @@ class ModeUpdate(BaseModel):
 
 def clear_demo_inventory():
     with get_db() as db:
+        db.execute("DELETE FROM port_mappings WHERE device_id IN (SELECT id FROM devices WHERE source = 'demo')")
+        db.execute("DELETE FROM arp_entries WHERE source_device_id IN (SELECT id FROM devices WHERE source = 'demo')")
+        db.execute("DELETE FROM open_ports WHERE host_id IN (SELECT id FROM network_hosts WHERE scan_source = 'demo')")
+        db.execute("DELETE FROM network_hosts WHERE scan_source = 'demo'")
+        db.execute("DELETE FROM arp_entries WHERE ip_address LIKE '18.20.%'")
         demo_ids = [row["id"] for row in db.execute("SELECT id FROM devices WHERE source = 'demo'").fetchall()]
         for device_id in demo_ids:
             interface_ids = [row["id"] for row in db.execute("SELECT id FROM interfaces WHERE device_id = ?", (device_id,)).fetchall()]
@@ -702,84 +684,10 @@ def discover_all_devices():
 def load_demo():
     set_mode("demo")
     clear_demo_inventory()
+    load_demo_seed()
     with get_db() as db:
-        seed = [
-            ("Core-01", "10.20.0.1", "public", "FortiSwitch", "online"),
-            ("Access-Dell-04", "10.20.0.24", "public", "Dell", "online"),
-            ("Ruckus-WLAN-02", "10.20.0.42", "public", "Ruckus", "offline"),
-        ]
-        for name, host, community, vendor, status in seed:
-            cursor = db.execute("""
-                INSERT INTO devices (name, host, community, vendor, sys_name, sys_descr, status, last_seen, source)
-                VALUES (?, ?, ?, ?, ?, 'Demo network device', ?, CURRENT_TIMESTAMP, 'demo')
-            """, (name, host, community, vendor, name, status))
-            device_id = cursor.lastrowid
-            for index in range(1, 5):
-                cursor = db.execute("""
-                    INSERT INTO interfaces
-                        (device_id, if_index, name, descr, speed, admin_status, oper_status, in_octets, out_octets)
-                    VALUES (?, ?, ?, ?, ?, '1', '1', ?, ?)
-                """, (device_id, str(index), f"Port {index}", f"GE interface {index}", 1000000000,
-                      125000000 + (index * 700000), 98000000 + (index * 420000)))
-                interface_id = cursor.lastrowid
-                db.execute("INSERT INTO metrics (interface_id, in_octets, out_octets) VALUES (?, ?, ?)",
-                           (interface_id, 125000000 + (index * 700000), 98000000 + (index * 420000)))
+        devices = db.execute("SELECT COUNT(*) AS count FROM devices WHERE source = 'demo'").fetchone()["count"]
+        interfaces = db.execute("SELECT COUNT(*) AS count FROM interfaces WHERE device_id IN (SELECT id FROM devices WHERE source = 'demo')").fetchone()["count"]
+    return {"loaded": devices, "interfaces": interfaces}
 
-        ids = [row["id"] for row in db.execute("SELECT id FROM devices ORDER BY id")]
-        if len(ids) >= 2:
-            db.execute("""
-                INSERT INTO links (source_device_id, source_port, target_device_id, target_port, protocol)
-                VALUES (?, 'Port 24', ?, 'Port 2', 'LLDP')
-            """, (ids[0], ids[1]))
-        if len(ids) >= 3:
-            db.execute("""
-                INSERT INTO links (source_device_id, source_port, target_device_id, target_port, protocol)
-                VALUES (?, 'Port 12', ?, 'Port 1', 'LLDP')
-            """, (ids[1], ids[2]))
-        db.commit()
 
-    with get_db() as db:
-        core = db.execute("SELECT id FROM devices WHERE name = 'Core-01'").fetchone()
-        dell = db.execute("SELECT id FROM devices WHERE name = 'Access-Dell-04'").fetchone()
-        if core:
-            port_ids = db.execute("SELECT id, name FROM interfaces WHERE device_id = ? ORDER BY CAST(if_index AS INTEGER)", (core["id"],)).fetchall()
-            for index, endpoint in enumerate([
-                ("18.20.0.101", "3c:52:82:8a:11:01", "DESKTOP-FINANCE-01", 10),
-                ("18.20.0.102", "4a:71:9d:22:44:02", "DESKTOP-ENGINEERING", 20),
-                ("18.20.0.103", "00:16:35:bb:63:03", "HP-LASERJET-01", 10),
-                ("18.20.0.104", "78:ac:c0:44:aa:04", "WS-COMPUTER-04", 20),
-            ]):
-                ip_address, mac_address, hostname, vlan = endpoint
-                interface = port_ids[index % len(port_ids)]
-                db.execute("""
-                    INSERT INTO port_mappings (device_id, interface_id, mac_address, ip_address, hostname, vlan_id)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(device_id, interface_id, mac_address) DO UPDATE SET
-                        ip_address = excluded.ip_address, hostname = excluded.hostname,
-                        vlan_id = excluded.vlan_id, last_seen = CURRENT_TIMESTAMP
-                """, (core["id"], interface["id"], mac_address, ip_address, hostname, vlan))
-                db.execute("""
-                    INSERT INTO arp_entries (ip_address, mac_address, interface_name, hostname, arp_type)
-                    VALUES (?, ?, ?, ?, 'dynamic')
-                    ON CONFLICT(ip_address, mac_address, source_device_id) DO UPDATE SET
-                        interface_name = excluded.interface_name, hostname = excluded.hostname,
-                        seen_at = CURRENT_TIMESTAMP
-                """, (ip_address, mac_address, interface["name"], hostname))
-                host = db.execute("SELECT id FROM network_hosts WHERE ip_address = ?", (ip_address,)).fetchone()
-                if host:
-                    host_id = host["id"]
-                else:
-                    cursor = db.execute("""
-                        INSERT INTO network_hosts (ip_address, mac_address, hostname, alive, scan_source)
-                        VALUES (?, ?, ?, 1, 'demo')
-                    """, (ip_address, mac_address, hostname))
-                    host_id = cursor.lastrowid
-                for port in (22, 445, 3389):
-                    db.execute("""
-                        INSERT INTO open_ports (host_id, port, service)
-                        VALUES (?, ?, ?)
-                        ON CONFLICT(host_id, port, protocol) DO UPDATE SET last_seen = CURRENT_TIMESTAMP
-                    """, (host_id, port, 'ssh' if port == 22 else 'microsoft-ds' if port == 445 else 'ms-wbt-server'))
-        db.commit()
-
-    return {"loaded": 3, "interfaces": 12}
