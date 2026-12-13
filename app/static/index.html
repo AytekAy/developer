@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#17251f">
+  <title>NetScope | Network Operations</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#overview" aria-label="NetScope overview"><span class="brand-mark">N</span><span>NetScope</span></a>
+    <nav aria-label="Main navigation">
+      <a class="active" href="#overview"><span>Overview</span></a>
+      <a href="#devices"><span>Devices</span></a>
+      <a href="#topology"><span>Topology</span></a>
+      <a href="#discovery"><span>Discovery</span></a>
+    </nav>
+    <div class="sidebar-status"><span class="status-dot"></span><div><strong>Collector</strong><small>Running</small></div></div>
+  </aside>
+
+  <main>
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Network Operations</p>
+        <h1>Infrastructure overview</h1>
+      </div>
+      <div class="header-actions">
+        <div class="mode-switch" role="group" aria-label="Operating mode">
+          <span id="demo-label">DEMO</span>
+          <label class="switch"><input type="checkbox" id="mode-toggle" aria-label="Switch to real mode"><span class="slider"></span></label>
+          <span id="real-label">REAL</span>
+        </div>
+        <button class="button secondary" id="discover-all">Discover all</button>
+        <button class="button primary" id="open-dialog"><span aria-hidden="true">+</span> Add real device</button>
+      </div>
+    </header>
+
+    <section class="stats" id="overview">
+      <article><div><span>Total devices</span><strong id="total">0</strong></div><span class="metric-icon">NET</span></article>
+      <article><div><span>Online</span><strong id="online">0</strong></div><span class="metric-icon green">UP</span></article>
+      <article><div><span>Interfaces</span><strong id="interface-count">0</strong></div><span class="metric-icon">IF</span></article>
+      <article><div><span>LLDP / CDP links</span><strong id="links">0</strong></div><span class="metric-icon amber">L2</span></article>
+    </section>
+
+    <section class="grid-layout">
+      <article class="panel devices-panel" id="devices">
+        <header class="panel-header"><div><p class="panel-kicker">Inventory</p><h2>Network devices</h2></div><span id="last-update">Waiting for data</span></header>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Device</th><th>Address</th><th>Vendor</th><th>Status</th><th></th></tr></thead>
+          <tbody id="device-rows"><tr><td colspan="5" class="empty">No devices registered</td></tr></tbody>
+        </table></div>
+      </article>
+
+      <article class="panel traffic-panel">
+        <header class="panel-header"><div><p class="panel-kicker">IF-MIB</p><h2>Traffic throughput</h2></div><select id="metric-device" aria-label="Select a device"></select></header>
+        <canvas id="traffic-chart" width="680" height="300"></canvas>
+        <div class="chart-legend"><span><i class="in"></i>Inbound</span><span><i class="out"></i>Outbound</span></div>
+      </article>
+
+      <article class="panel discovery-panel" id="discovery">
+        <header class="panel-header"><div><p class="panel-kicker">Range discovery</p><h2>Network and port scan</h2></div><span id="scan-status">Ready</span></header>
+        <form id="scan-form" class="scan-form">
+          <label>CIDR range<input name="cidr" value="192.168.1.0/24" required></label>
+          <label>Ports<input name="ports" value="22,80,443,445,3389,8080"></label>
+          <button type="submit" class="button primary">Start scan</button>
+        </form>
+      </article>
+
+      <article class="panel arp-panel">
+        <header class="panel-header"><div><p class="panel-kicker">L2 + L3</p><h2>ARP inventory</h2></div><div class="export-actions"><button class="icon-button" id="collect-arp">Collect local ARP</button><a class="export-link" href="/api/export/arp.csv">Export CSV</a></div></header>
+        <div class="table-wrap"><table><thead><tr><th>IP address</th><th>MAC address</th><th>Interface</th><th>Hostname</th><th>Type</th></tr></thead><tbody id="arp-rows"><tr><td colspan="5" class="empty">No ARP records</td></tr></tbody></table></div>
+      </article>
+
+      <article class="panel mapping-panel">
+        <header class="panel-header"><div><p class="panel-kicker">Switch port mapper</p><h2>MAC / IP by switch port</h2></div><a class="export-link" href="/api/export/port-mappings.csv">Export CSV</a></header>
+        <div class="table-wrap"><table><thead><tr><th>Switch</th><th>Port</th><th>MAC address</th><th>IP address</th><th>Hostname</th><th>VLAN</th></tr></thead><tbody id="mapping-rows"><tr><td colspan="6" class="empty">No port mappings</td></tr></tbody></table></div>
+      </article>
+
+      <article class="panel hosts-panel">
+        <header class="panel-header"><div><p class="panel-kicker">Network hosts</p><h2>Discovered devices and open ports</h2></div><div class="export-actions"><span id="host-count">0 hosts</span><a class="export-link" href="/api/export/hosts.csv">Export CSV</a></div></header>
+        <div class="table-wrap"><table><thead><tr><th>IP address</th><th>Hostname</th><th>MAC address</th><th>Source</th><th>Open ports</th></tr></thead><tbody id="host-rows"><tr><td colspan="5" class="empty">No scanned hosts</td></tr></tbody></table></div>
+      </article>
+
+      <article class="panel topology-panel" id="topology">
+        <header class="panel-header"><div><p class="panel-kicker">Discovery</p><h2>Layer 2 topology</h2></div><div class="legend"><span>Online</span><span>Offline</span></div></header>
+        <canvas id="topology-canvas" width="900" height="390"></canvas>
+      </article>
+    </section>
+  </main>
+
+  <dialog id="device-dialog">
+    <form id="device-form">
+      <div class="dialog-heading"><div><p class="panel-kicker">Real device inventory</p><h2>Add real network device</h2></div><button type="button" class="close-button" id="close-dialog" aria-label="Close">×</button></div>
+      <label>Display name<input name="name" placeholder="Core-Switch-01" required></label>
+      <label>IP address or hostname<input name="host" placeholder="10.20.0.1" required></label>
+      <label>SNMP community<input name="community" value="public" required></label>
+      <label>Vendor<select name="vendor"><option>FortiSwitch</option><option>Dell</option><option>Ruckus</option><option>Unknown</option></select></label>
+      <div class="dialog-actions"><button type="button" class="button secondary" id="cancel-dialog">Cancel</button><button type="submit" class="button primary">Add device</button></div>
+    </form>
+  </dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
