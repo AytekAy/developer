@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from app.snmp import run_bridge_fdb
 
 DB_PATH = Path(os.getenv("DB_PATH", "data/network.db"))
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -518,6 +519,37 @@ def discover_device(device_id: int):
                         ON CONFLICT(ip_address, mac_address, source_device_id) DO UPDATE SET
                             seen_at = CURRENT_TIMESTAMP
                     """, (ip_address, mac_address, None, device_id))
+
+        db.execute("DELETE FROM port_mappings WHERE device_id = ?", (device_id,))
+        fdb_entries = run_bridge_fdb(device["host"], device["community"])
+        arp_by_mac = {}
+        for row in db.execute("SELECT ip_address, mac_address, hostname FROM arp_entries WHERE mac_address IS NOT NULL").fetchall():
+            if row["mac_address"]:
+                arp_by_mac[row["mac_address"].lower()] = dict(row)
+
+        interface_by_ifindex = {}
+        for row in db.execute("SELECT id, if_index, name FROM interfaces WHERE device_id = ?", (device_id,)).fetchall():
+            interface_by_ifindex[row["if_index"]] = dict(row)
+
+        for fdb in fdb_entries:
+            mac_address = fdb["mac_address"]
+            interface = interface_by_ifindex.get(fdb["if_index"])
+            arp = arp_by_mac.get(mac_address)
+            db.execute("""
+                INSERT INTO port_mappings
+                    (device_id, interface_id, mac_address, ip_address, hostname, vlan_id, link_status)
+                VALUES (?, ?, ?, ?, ?, NULL, 'active')
+                ON CONFLICT(device_id, interface_id, mac_address) DO UPDATE SET
+                    ip_address = excluded.ip_address,
+                    hostname = excluded.hostname,
+                    last_seen = CURRENT_TIMESTAMP
+            """, (
+                device_id,
+                interface["id"] if interface else None,
+                mac_address,
+                arp["ip_address"] if arp else None,
+                arp["hostname"] if arp else None,
+            ))
 
         db.execute("DELETE FROM links WHERE source_device_id = ?", (device_id,))
         for oid in ("1.0.8802.1.1.2.1.4.1.1.9", "1.3.6.1.4.1.9.9.23.1.2.1.1.6"):
